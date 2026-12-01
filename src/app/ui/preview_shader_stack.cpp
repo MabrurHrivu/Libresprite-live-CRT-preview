@@ -117,7 +117,7 @@ void apply_preferences_to_effect(PreviewShaderStack::Effect& effect)
   effect.enabled = preview.crtEnabled();
   effect.strength = clamp_strength(preview.crtStrength());
   effect.horizontalBlurEnabled = preview.crtHorizontalBlurEnabled();
-  effect.horizontalBlurRadius = clamp_param(preview.crtHorizontalBlurRadius(), 0.0, 5.0);
+  effect.horizontalBlurRadius = clamp_param(preview.crtHorizontalBlurRadius(), 0.0, 256.0);
   effect.scanlineEnabled = preview.crtScanlineEnabled();
   effect.scanlineStrength = clamp_param(preview.crtScanlineStrength(), 0.0, 1.0);
   effect.scanlinePower = clamp_param(preview.crtScanlinePower(), 0.1, 8.0);
@@ -131,6 +131,7 @@ void apply_preferences_to_effect(PreviewShaderStack::Effect& effect)
   effect.rgbCellsFadePerZoom = clamp_param(preview.crtRgbCellsFadePerZoom(), 0.0, 10.0);
   effect.rgbCellsMinStrength = clamp_param(preview.crtRgbCellsMinStrength(), 0.0, 1.0);
   effect.rgbCellsBrightnessCompensation = clamp_param(preview.crtRgbCellsBrightnessCompensation(), 0.0, 1.0);
+  effect.rgbCellsDotSize = clamp_param(preview.crtRgbCellsDotSize(), 0.25, 8.0);
   effect.layerOrder = join_crt_layer_order(crt_layer_order(preview.crtLayerOrder()));
 }
 
@@ -140,7 +141,7 @@ void save_effect_to_preferences(const PreviewShaderStack::Effect& effect)
   preview.crtEnabled(effect.enabled);
   preview.crtStrength(clamp_strength(effect.strength));
   preview.crtHorizontalBlurEnabled(effect.horizontalBlurEnabled);
-  preview.crtHorizontalBlurRadius(clamp_param(effect.horizontalBlurRadius, 0.0, 5.0));
+  preview.crtHorizontalBlurRadius(clamp_param(effect.horizontalBlurRadius, 0.0, 256.0));
   preview.crtScanlineEnabled(effect.scanlineEnabled);
   preview.crtScanlineStrength(clamp_param(effect.scanlineStrength, 0.0, 1.0));
   preview.crtScanlinePower(clamp_param(effect.scanlinePower, 0.1, 8.0));
@@ -154,18 +155,18 @@ void save_effect_to_preferences(const PreviewShaderStack::Effect& effect)
   preview.crtRgbCellsFadePerZoom(clamp_param(effect.rgbCellsFadePerZoom, 0.0, 10.0));
   preview.crtRgbCellsMinStrength(clamp_param(effect.rgbCellsMinStrength, 0.0, 1.0));
   preview.crtRgbCellsBrightnessCompensation(clamp_param(effect.rgbCellsBrightnessCompensation, 0.0, 1.0));
+  preview.crtRgbCellsDotSize(clamp_param(effect.rgbCellsDotSize, 0.25, 8.0));
   preview.crtLayerOrder(effect.layerOrder);
 }
 
 void apply_horizontal_blur(doc::Image* image, double radius)
 {
-  radius = clamp_param(radius, 0.0, 5.0);
-  if (radius < 0.5)
+  radius = clamp_param(radius, 0.0, 256.0);
+  if (radius <= 0.0)
     return;
 
   const int w = image->width();
   const int h = image->height();
-  const int r = int(std::ceil(radius));
   std::unique_ptr<doc::Image> src(doc::Image::createCopy(image));
   std::vector<double> prefixWeight(w+1);
   std::vector<double> prefixWR(w+1);
@@ -190,14 +191,42 @@ void apply_horizontal_blur(doc::Image* image, double radius)
     }
 
     for (int x=0; x<w; ++x) {
-      int x0 = std::max(0, x-r);
-      int x1 = std::min(w-1, x+r);
-      double weight = prefixWeight[x1+1] - prefixWeight[x0];
+      // Interpolate continuously between neighboring integer box kernels.
+      // The old implementation rounded the radius up to an integer, so many
+      // slider positions produced exactly the same image.
+      int lowerRadius;
+      int upperRadius;
+      double blend;
+      if (radius < 1.0) {
+        lowerRadius = 0;
+        upperRadius = 1;
+        blend = radius;
+      }
+      else {
+        lowerRadius = int(std::floor(radius));
+        upperRadius = lowerRadius + 1;
+        blend = radius - lowerRadius;
+      }
 
-      put_rgb(image, x, y,
-        int((prefixWR[x1+1] - prefixWR[x0]) / weight),
-        int((prefixWG[x1+1] - prefixWG[x0]) / weight),
-        int((prefixWB[x1+1] - prefixWB[x0]) / weight));
+      auto box_sample = [&](int boxRadius) {
+        const int x0 = std::max(0, x-boxRadius);
+        const int x1 = std::min(w-1, x+boxRadius);
+        const double weight = prefixWeight[x1+1] - prefixWeight[x0];
+        RgbF result {
+          (prefixWR[x1+1] - prefixWR[x0]) / weight,
+          (prefixWG[x1+1] - prefixWG[x0]) / weight,
+          (prefixWB[x1+1] - prefixWB[x0]) / weight
+        };
+        return result;
+      };
+
+      const RgbF a = box_sample(lowerRadius);
+      const RgbF b = box_sample(upperRadius);
+      put_rgb(image, x,
+        y,
+        int(a.r + (b.r-a.r) * blend),
+        int(a.g + (b.g-a.g) * blend),
+        int(a.b + (b.b-a.b) * blend));
     }
   }
 }
@@ -363,7 +392,8 @@ void apply_rgb_cells(
   double fadeStartZoom,
   double fadePerZoom,
   double minStrength,
-  double brightnessCompensation)
+  double brightnessCompensation,
+  double dotSize)
 {
   const int w = image->width();
   const int h = image->height();
@@ -372,6 +402,7 @@ void apply_rgb_cells(
   fadeStartZoom = clamp_param(fadeStartZoom, 1.0, 64.0);
   fadePerZoom = clamp_param(fadePerZoom, 0.0, 10.0);
   minStrength = clamp_param(minStrength, 0.0, 1.0);
+  dotSize = clamp_param(dotSize, 0.25, 8.0);
   const double zoomLoss = std::max(0.0, fadeStartZoom - scale) * fadePerZoom / 100.0;
   // The minimum is a floor only while the fade is still above zero.  With a
   // minimum of 0, the cells must really disappear once the configured fade
@@ -396,51 +427,117 @@ void apply_rgb_cells(
     }
   }
 
+  std::unique_ptr<doc::Image> src(doc::Image::createCopy(image));
+  // Dot spacing is expressed in source-pixel units, then magnified with the
+  // preview.  This keeps the mask independent of source-pixel boundaries
+  // without making it a fixed-size screen overlay.
+  const double diameter = std::max(0.5, dotSize * zoom.scale());
+  // Dot size controls lattice pitch.  The dots nearly fill the hexagonal
+  // spacing, leaving only a narrow black aperture between neighboring dots.
+  // Keep a small physical gap so adjacent colors never bleed together.
+  const double radius = diameter * 0.42;
+  const double rowStep = diameter * std::sqrt(3.0) * 0.5;
+  const double colStep = diameter;
+  const double aa = std::max(0.25, diameter * 0.055);
+  // Four samples are enough now that each sample contributes to its own RGB
+  // channel.  The old 8x8 path was much more expensive without materially
+  // improving the averaged result.
+  constexpr int coverageSamples = 4;
+  const double invCoverageSamples = 1.0 / coverageSamples;
+  const double invAaWidth = 1.0 / (2.0 * aa);
+  const double outerRadius = radius + aa;
+  const double outerRadiusSquared = outerRadius * outerRadius;
+
+  // Staggered close-packed dots create the honeycomb shadow-mask geometry.
+  // The phase is based only on preview-screen coordinates, independent of
+  // the source-pixel grid.
   for (int y=0; y<h; ++y) {
     for (int x=0; x<w; ++x) {
-      const double screenX = double(zoomedSpriteOrigin.x + x);
-      double cellOrigin;
-      double cellPitch;
+      const double screenX = double(zoomedSpriteOrigin.x + x) + 0.5;
+      const double screenY = double(zoomedSpriteOrigin.y + y) + 0.5;
+      double dotLight[3] = { 0.0, 0.0, 0.0 };
+      for (int sy=0; sy<coverageSamples; ++sy) {
+        for (int sx=0; sx<coverageSamples; ++sx) {
+          const double sampleX = screenX - 0.5 +
+            (double(sx) + 0.5) * invCoverageSamples;
+          const double sampleY = screenY - 0.5 +
+            (double(sy) + 0.5) * invCoverageSamples;
+          const int row = int(std::floor(sampleY / rowStep));
+          const double rowY = row * rowStep;
+          const double offset = (row & 1) ? colStep * 0.5 : 0.0;
+          const int col = int(std::floor((sampleX - offset) / colStep));
+          const double centerX = col * colStep + offset + colStep * 0.5;
+          const double centerY = rowY + rowStep * 0.5;
+          const double dx = sampleX - centerX;
+          const double dy = sampleY - centerY;
+          const double distanceSquared = dx*dx + dy*dy;
+          if (distanceSquared >= outerRadiusSquared)
+            continue;
+          const double distance = std::sqrt(distanceSquared);
+          const double coverage = clamp_param(
+            (outerRadius - distance) * invAaWidth, 0.0, 1.0);
+          if (coverage <= 0.0)
+            continue;
 
-      if (scale >= 3.0) {
-        // At useful magnifications, align the phosphor triad to each
-        // displayed source pixel. Fractional coverage avoids the uneven
-        // 1/1/0 assignment produced by integer division.
-        const int spriteX = zoom.remove(int(screenX));
-        cellOrigin = zoom.apply(spriteX);
-        cellPitch = scale / 3.0;
+          // Explicit two-row RGB arrangement.  Re-evaluate the channel for
+          // every sub-sample so minified pixels average neighboring dots.
+          const int baseChannel = ((col % 3) + 3) % 3;
+          const int dotChannel = (row & 1) ? ((baseChannel + 2) % 3) : baseChannel;
+          const int dotX = MID(0, int(std::round(centerX - zoomedSpriteOrigin.x - 0.5)), w-1);
+          const int dotY = MID(0, int(std::round(centerY - zoomedSpriteOrigin.y - 0.5)), h-1);
+          const uint32_t dotColor = src->getPixel(dotX, dotY);
+          const double dotValue[3] = {
+            double(doc::rgba_getr(dotColor)),
+            double(doc::rgba_getg(dotColor)),
+            double(doc::rgba_getb(dotColor))
+          };
+          dotLight[dotChannel] += dotValue[dotChannel] * coverage;
+        }
       }
-      else {
-        // Below 3x, a source pixel cannot contain three distinct output
-        // pixels. Keep the physical triad screen-space aligned instead of
-        // disabling it or forcing an unstable per-source-pixel mask.
-        // Use the absolute preview coordinate so partial dirty redraws do
-        // not shift the triad when renderRc starts at a different x.
-        cellOrigin = 0.0;
-        cellPitch = 1.0;
-      }
+      const double sampleCount = double(coverageSamples * coverageSamples);
+      for (double& value : dotLight)
+        value /= sampleCount;
 
-      double channelCoverage[3] = { 0.0, 0.0, 0.0 };
-      constexpr int kSamples = 4;
-      for (int sample=0; sample<kSamples; ++sample) {
-        double sampleX = screenX + (double(sample) + 0.5) / kSamples;
-        double phase = std::fmod(sampleX - cellOrigin, 3.0 * cellPitch);
-        if (phase < 0.0)
-          phase += 3.0 * cellPitch;
-        int subpixel = std::min(2, int(phase / cellPitch));
-        channelCoverage[subpixel] += 1.0 / kSamples;
-      }
-
-      const double channel[3] = {
-        1.0 - cellStrength * (1.0 - channelCoverage[0]),
-        1.0 - cellStrength * (1.0 - channelCoverage[1]),
-        1.0 - cellStrength * (1.0 - channelCoverage[2])
+      const uint32_t original = src->getPixel(x, y);
+      const double source[3] = {
+        double(doc::rgba_getr(original)),
+        double(doc::rgba_getg(original)),
+        double(doc::rgba_getb(original))
       };
-      uint32_t c = image->getPixel(x, y);
+      // Preserve both endpoints: the source image at zero strength and the
+      // black-aperture RGB mask at full strength.  In between, add a modest
+      // screen-like lift, which makes the dots read as light rather than a
+      // grey overlay while avoiding a brightness jump at either endpoint.
+      double output[3];
+      for (int channel=0; channel<3; ++channel) {
+        const double linear = source[channel] * (1.0 - cellStrength) +
+          dotLight[channel] * cellStrength;
+        const double screen = 255.0 -
+          (255.0 - source[channel]) * (255.0 - dotLight[channel]) / 255.0;
+        output[channel] = linear +
+          0.65 * cellStrength * (1.0 - cellStrength) * (screen - linear);
+      }
+
+      // The intermediate RGB mask removes two channels before the dots are
+      // fully established, which can make bright source pixels turn grey.
+      // Recover that lost luminance only in the fade's middle range.  The
+      // multiplier is exactly 1.0 at both endpoints, so zero strength still
+      // reproduces the source and full strength still produces the real
+      // black-aperture mask.
+      const double sourceLuma =
+        0.2126 * source[0] + 0.7152 * source[1] + 0.0722 * source[2];
+      const double outputLuma =
+        0.2126 * output[0] + 0.7152 * output[1] + 0.0722 * output[2];
+      if (cellStrength > 0.0 && cellStrength < 1.0 &&
+          outputLuma > 0.0 && outputLuma < sourceLuma) {
+        const double middleFade = 4.0 * cellStrength * (1.0 - cellStrength);
+        const double recovery = 1.0 +
+          (sourceLuma / outputLuma - 1.0) * middleFade;
+        for (double& value : output)
+          value = std::min(255.0, value * recovery);
+      }
       put_rgb(image, x, y,
-        int(doc::rgba_getr(c) * channel[0]),
-        int(doc::rgba_getg(c) * channel[1]),
-        int(doc::rgba_getb(c) * channel[2]));
+        int(output[0]), int(output[1]), int(output[2]));
     }
   }
 
@@ -478,7 +575,8 @@ void apply_crt(
         effect.rgbCellsFadeStartZoom,
         effect.rgbCellsFadePerZoom,
         effect.rgbCellsMinStrength,
-        effect.rgbCellsBrightnessCompensation);
+        effect.rgbCellsBrightnessCompensation,
+        effect.rgbCellsDotSize);
   }
 }
 
@@ -511,6 +609,7 @@ PreviewShaderStack::Effect PreviewShaderStack::preset(EffectType type)
   effect.rgbCellsFadePerZoom = 5.0;
   effect.rgbCellsMinStrength = 0.10;
   effect.rgbCellsBrightnessCompensation = 0.0;
+  effect.rgbCellsDotSize = 1.0;
   effect.layerOrder = "blur,scanlines,bloom,rgb_cells";
   return effect;
 }
@@ -616,7 +715,7 @@ void PreviewShaderStack::setCrtParameter(const std::string& key, double value)
   if (lower == "strength")
     effect.strength = clamp_strength(value);
   else if (lower == "horizontal_blur_radius")
-    effect.horizontalBlurRadius = clamp_param(value, 0.0, 5.0);
+    effect.horizontalBlurRadius = clamp_param(value, 0.0, 256.0);
   else if (lower == "scanline_strength")
     effect.scanlineStrength = clamp_param(value, 0.0, 1.0);
   else if (lower == "scanline_power")
@@ -637,6 +736,8 @@ void PreviewShaderStack::setCrtParameter(const std::string& key, double value)
     effect.rgbCellsMinStrength = clamp_param(value, 0.0, 1.0);
   else if (lower == "rgb_cells_brightness_compensation")
     effect.rgbCellsBrightnessCompensation = clamp_param(value, 0.0, 1.0);
+  else if (lower == "rgb_cells_dot_size")
+    effect.rgbCellsDotSize = clamp_param(value, 0.25, 8.0);
 }
 
 int PreviewShaderStack::requiredMargin(const render::Zoom& zoom) const

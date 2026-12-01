@@ -133,6 +133,7 @@
       <option id="crt_rgb_cells_fade_per_zoom" type="double" default="5.0" />
       <option id="crt_rgb_cells_min_strength" type="double" default="0.10" />
       <option id="crt_rgb_cells_brightness_compensation" type="double" default="0.0" />
+      <option id="crt_rgb_cells_dot_size" type="double" default="1.0" />
       <option id="crt_layer_order" type="std::string" default="&quot;blur,scanlines,bloom,rgb_cells&quot;" />
       <option id="crt_redraw_padding" type="int" default="1" />
     </section>

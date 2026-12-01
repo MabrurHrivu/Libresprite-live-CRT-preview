@@ -53,6 +53,7 @@ namespace app {
       double rgbCellsFadePerZoom;
       double rgbCellsMinStrength;
       double rgbCellsBrightnessCompensation;
+      double rgbCellsDotSize;
       std::string layerOrder;
     };
 

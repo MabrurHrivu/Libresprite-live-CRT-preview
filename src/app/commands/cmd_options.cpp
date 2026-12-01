@@ -63,6 +63,7 @@ struct CrtDefaults {
   double rgbCellsFadePerZoom = 5.0;
   double rgbCellsMinStrength = 0.10;
   double rgbCellsBrightnessCompensation = 0.0;
+  double rgbCellsDotSize = 1.0;
   std::string layerOrder = "blur,scanlines,bloom,rgb_cells";
   int redrawPadding = 1;
 };
@@ -142,6 +143,10 @@ public:
     , m_cursorColor(new ColorButton(m_pref.editor.cursorColor(), IMAGE_RGB))
     , m_curSection(curSection)
   {
+    setSizeHint(gfx::Size(
+      std::min(ui::display_w()*3/4, 540*guiscale()),
+      std::min(ui::display_h()*3/4, 700*guiscale())));
+    panelView()->setMaxSize(gfx::Size(0x7fffffff, ui::display_h()*3/4));
     sectionListbox()->Change.connect(base::Bind<void>(&OptionsWindow::onChangeSection, this));
 
     // Cursor
@@ -309,6 +314,8 @@ public:
     crtRgbCollapse()->Click.connect([this]{ toggleCrtBody(crtRgbCellsBody(), crtRgbCollapse()); });
     crtResetDefaults()->Click.connect(base::Bind<void>(&OptionsWindow::onCrtResetDefaults, this));
     crtSaveDefaults()->Click.connect(base::Bind<void>(&OptionsWindow::onCrtSaveDefaults, this));
+    m_appliedCrtDefaults = currentCrtControls();
+    bindLiveCrtControls();
 
     // Theme buttons
     themeList()->Change.connect(base::Bind<void>(&OptionsWindow::onThemeChange, this));
@@ -324,6 +331,14 @@ public:
 
   bool ok() {
     return (closer() == buttonOk());
+  }
+
+  void revertConfig() {
+    m_liveUpdating = true;
+    setCrtControls(m_appliedCrtDefaults);
+    m_liveUpdating = false;
+    applyCrtControlsToPreferences();
+    reloadCrtPreview();
   }
 
   bool m_scaleWarningShown = false;
@@ -395,26 +410,7 @@ public:
     m_pref.undo.gotoModified(undoGotoModified()->isSelected());
     m_pref.undo.allowNonlinearHistory(undoAllowNonlinearHistory()->isSelected());
 
-    m_pref.preview.crtEnabled(crtEnabled()->isSelected());
-    m_pref.preview.crtStrength(crtDoubleValue(crtStrength(), 100.0));
-    m_pref.preview.crtHorizontalBlurEnabled(crtHorizontalBlurEnabled()->isSelected());
-    m_pref.preview.crtHorizontalBlurRadius(
-      crtDoubleValue(crtHorizontalBlurRadius(), 1.0) / 20.0);
-    m_pref.preview.crtScanlineEnabled(crtScanlineEnabled()->isSelected());
-    m_pref.preview.crtScanlineStrength(crtDoubleValue(crtScanlineStrength(), 100.0));
-    m_pref.preview.crtScanlinePower(crtDoubleValue(crtScanlinePower(), 100.0));
-    m_pref.preview.crtScanlineBrightnessCompensation(crtDoubleValue(crtScanlineBrightnessCompensation(), 100.0));
-    m_pref.preview.crtBloomEnabled(crtBloomEnabled()->isSelected());
-    m_pref.preview.crtBloomStrength(crtDoubleValue(crtBloomStrength(), 100.0));
-    m_pref.preview.crtBloomRadius(crtDoubleValue(crtBloomRadius(), 10.0));
-    m_pref.preview.crtBloomThreshold(crtDoubleValue(crtBloomThreshold(), 1.0));
-    m_pref.preview.crtRgbCellsEnabled(crtRgbCellsEnabled()->isSelected());
-    m_pref.preview.crtRgbCellsFadeStartZoom(65.0 - crtDoubleValue(crtRgbCellsFadeStartZoom(), 1.0));
-    m_pref.preview.crtRgbCellsFadePerZoom(crtDoubleValue(crtRgbCellsFadePerZoom(), 10.0));
-    m_pref.preview.crtRgbCellsMinStrength(crtDoubleValue(crtRgbCellsMinStrength(), 100.0));
-    m_pref.preview.crtRgbCellsBrightnessCompensation(crtDoubleValue(crtRgbCellsBrightnessCompensation(), 100.0));
-    m_pref.preview.crtLayerOrder(joinCrtLayerOrder());
-    m_pref.preview.crtRedrawPadding(crtRedrawPadding()->getValue());
+    applyCrtControlsToPreferences();
 
     // Experimental features
     m_pref.experimental.useNativeCursor(nativeCursor()->isSelected());
@@ -454,6 +450,8 @@ public:
       App::instance()->mainWindow()->getPreviewEditor()->reloadCrtSettings();
     }
 
+    m_appliedCrtDefaults = currentCrtControls();
+
     if (!warnings.empty()) {
       ui::Alert::show((PACKAGE "<<" + app::i18n("You must restart the program to see your changes to:") + warnings + "||&OK").c_str());
     }
@@ -474,6 +472,7 @@ private:
       return;
 
     panel()->showChild(findChild(item->getValue().c_str()));
+    panelView()->updateView();
     m_curSection = sectionListbox()->getSelectedIndex();
 
     // Load themes
@@ -511,7 +510,7 @@ private:
 
     setCrtNumber(crtStrength(), crtStrengthEntry(), values.strength, 100.0);
     setCrtNumber(crtHorizontalBlurRadius(), crtHorizontalBlurRadiusEntry(),
-                 values.blurRadius * 20.0, 1.0);
+                 values.blurRadius * 40.0, 1.0);
     setCrtNumber(crtScanlineStrength(), crtScanlineStrengthEntry(), values.scanlineOpacity, 100.0);
     setCrtNumber(crtScanlinePower(), crtScanlinePowerEntry(), values.scanlineRange, 100.0);
     setCrtNumber(crtScanlineBrightnessCompensation(), crtScanlineBrightnessCompensationEntry(), values.scanlineBrightnessCompensation, 100.0);
@@ -522,6 +521,7 @@ private:
     setCrtNumber(crtRgbCellsFadePerZoom(), crtRgbCellsFadePerZoomEntry(), values.rgbCellsFadePerZoom, 10.0);
     setCrtNumber(crtRgbCellsMinStrength(), crtRgbCellsMinStrengthEntry(), values.rgbCellsMinStrength, 100.0);
     setCrtNumber(crtRgbCellsBrightnessCompensation(), crtRgbCellsBrightnessCompensationEntry(), values.rgbCellsBrightnessCompensation, 100.0);
+    setCrtNumber(crtRgbCellsDotSize(), crtRgbCellsDotSizeEntry(), values.rgbCellsDotSize, 100.0);
     setCrtNumber(crtRedrawPadding(), crtRedrawPaddingEntry(), values.redrawPadding, 1.0);
   }
 
@@ -563,6 +563,84 @@ private:
       return;
     std::swap(m_crtLayerOrder[index], m_crtLayerOrder[newIndex]);
     reorderCrtLayerSections();
+    onLiveCrtChange();
+  }
+
+  void applyCrtControlsToPreferences() {
+    m_pref.preview.crtEnabled(crtEnabled()->isSelected());
+    m_pref.preview.crtStrength(crtDoubleValue(crtStrength(), 100.0));
+    m_pref.preview.crtHorizontalBlurEnabled(crtHorizontalBlurEnabled()->isSelected());
+    m_pref.preview.crtHorizontalBlurRadius(
+      crtDoubleValue(crtHorizontalBlurRadius(), 1.0) / 40.0);
+    m_pref.preview.crtScanlineEnabled(crtScanlineEnabled()->isSelected());
+    m_pref.preview.crtScanlineStrength(crtDoubleValue(crtScanlineStrength(), 100.0));
+    m_pref.preview.crtScanlinePower(crtDoubleValue(crtScanlinePower(), 100.0));
+    m_pref.preview.crtScanlineBrightnessCompensation(crtDoubleValue(crtScanlineBrightnessCompensation(), 100.0));
+    m_pref.preview.crtBloomEnabled(crtBloomEnabled()->isSelected());
+    m_pref.preview.crtBloomStrength(crtDoubleValue(crtBloomStrength(), 100.0));
+    m_pref.preview.crtBloomRadius(crtDoubleValue(crtBloomRadius(), 10.0));
+    m_pref.preview.crtBloomThreshold(crtDoubleValue(crtBloomThreshold(), 1.0));
+    m_pref.preview.crtRgbCellsEnabled(crtRgbCellsEnabled()->isSelected());
+    m_pref.preview.crtRgbCellsFadeStartZoom(65.0 - crtDoubleValue(crtRgbCellsFadeStartZoom(), 1.0));
+    m_pref.preview.crtRgbCellsFadePerZoom(crtDoubleValue(crtRgbCellsFadePerZoom(), 10.0));
+    m_pref.preview.crtRgbCellsMinStrength(crtDoubleValue(crtRgbCellsMinStrength(), 100.0));
+    m_pref.preview.crtRgbCellsBrightnessCompensation(crtDoubleValue(crtRgbCellsBrightnessCompensation(), 100.0));
+    m_pref.preview.crtRgbCellsDotSize(crtDoubleValue(crtRgbCellsDotSize(), 100.0));
+    m_pref.preview.crtLayerOrder(joinCrtLayerOrder());
+    m_pref.preview.crtRedrawPadding(crtRedrawPadding()->getValue());
+  }
+
+  void reloadCrtPreview() {
+    if (App::instance()->mainWindow() &&
+        App::instance()->mainWindow()->getPreviewEditor()) {
+      App::instance()->mainWindow()->getPreviewEditor()->reloadCrtSettings();
+    }
+  }
+
+  void onLiveCrtChange() {
+    if (m_liveUpdating)
+      return;
+    applyCrtControlsToPreferences();
+    reloadCrtPreview();
+  }
+
+  void bindLiveCrtControls() {
+    auto live = [this] { onLiveCrtChange(); };
+    crtEnabled()->Click.connect(live);
+    crtHorizontalBlurEnabled()->Click.connect(live);
+    crtScanlineEnabled()->Click.connect(live);
+    crtBloomEnabled()->Click.connect(live);
+    crtRgbCellsEnabled()->Click.connect(live);
+
+    crtStrength()->Change.connect(live);
+    crtHorizontalBlurRadius()->Change.connect(live);
+    crtScanlineStrength()->Change.connect(live);
+    crtScanlinePower()->Change.connect(live);
+    crtScanlineBrightnessCompensation()->Change.connect(live);
+    crtBloomStrength()->Change.connect(live);
+    crtBloomRadius()->Change.connect(live);
+    crtBloomThreshold()->Change.connect(live);
+    crtRgbCellsFadeStartZoom()->Change.connect(live);
+    crtRgbCellsFadePerZoom()->Change.connect(live);
+    crtRgbCellsMinStrength()->Change.connect(live);
+    crtRgbCellsBrightnessCompensation()->Change.connect(live);
+    crtRgbCellsDotSize()->Change.connect(live);
+    crtRedrawPadding()->Change.connect(live);
+
+    crtStrengthEntry()->Change.connect(live);
+    crtHorizontalBlurRadiusEntry()->Change.connect(live);
+    crtScanlineStrengthEntry()->Change.connect(live);
+    crtScanlinePowerEntry()->Change.connect(live);
+    crtScanlineBrightnessCompensationEntry()->Change.connect(live);
+    crtBloomStrengthEntry()->Change.connect(live);
+    crtBloomRadiusEntry()->Change.connect(live);
+    crtBloomThresholdEntry()->Change.connect(live);
+    crtRgbCellsFadeStartZoomEntry()->Change.connect(live);
+    crtRgbCellsFadePerZoomEntry()->Change.connect(live);
+    crtRgbCellsMinStrengthEntry()->Change.connect(live);
+    crtRgbCellsBrightnessCompensationEntry()->Change.connect(live);
+    crtRgbCellsDotSizeEntry()->Change.connect(live);
+    crtRedrawPaddingEntry()->Change.connect(live);
   }
 
   void toggleCrtBody(Widget* body, Button* button) {
@@ -618,6 +696,7 @@ private:
       preview.crtRgbCellsFadePerZoom(),
       preview.crtRgbCellsMinStrength(),
       preview.crtRgbCellsBrightnessCompensation(),
+      preview.crtRgbCellsDotSize(),
       preview.crtLayerOrder(),
       preview.crtRedrawPadding()
     });
@@ -634,6 +713,7 @@ private:
     bindCrtNumber(crtRgbCellsFadePerZoom(), crtRgbCellsFadePerZoomEntry(), 10.0);
     bindCrtNumber(crtRgbCellsMinStrength(), crtRgbCellsMinStrengthEntry(), 100.0);
     bindCrtNumber(crtRgbCellsBrightnessCompensation(), crtRgbCellsBrightnessCompensationEntry(), 100.0);
+    bindCrtNumber(crtRgbCellsDotSize(), crtRgbCellsDotSizeEntry(), 100.0);
     bindCrtNumber(crtRedrawPadding(), crtRedrawPaddingEntry(), 1.0);
   }
 
@@ -656,6 +736,7 @@ private:
     values.rgbCellsFadePerZoom = get_config_double(kCrtDefaultsSection, "RgbCellsFadePerZoom", values.rgbCellsFadePerZoom);
     values.rgbCellsMinStrength = get_config_double(kCrtDefaultsSection, "RgbCellsMinStrength", values.rgbCellsMinStrength);
     values.rgbCellsBrightnessCompensation = get_config_double(kCrtDefaultsSection, "RgbCellsBrightnessCompensation", values.rgbCellsBrightnessCompensation);
+    values.rgbCellsDotSize = get_config_double(kCrtDefaultsSection, "RgbCellsDotSize", values.rgbCellsDotSize);
     values.layerOrder = get_config_string(kCrtDefaultsSection, "LayerOrder", values.layerOrder.c_str());
     values.redrawPadding = get_config_int(kCrtDefaultsSection, "RedrawPadding", values.redrawPadding);
     return values;
@@ -666,7 +747,7 @@ private:
       crtEnabled()->isSelected(),
       crtDoubleValue(crtStrength(), 100.0),
       crtHorizontalBlurEnabled()->isSelected(),
-      crtDoubleValue(crtHorizontalBlurRadius(), 1.0) / 20.0,
+      crtDoubleValue(crtHorizontalBlurRadius(), 1.0) / 40.0,
       crtScanlineEnabled()->isSelected(),
       crtDoubleValue(crtScanlineStrength(), 100.0),
       crtDoubleValue(crtScanlinePower(), 100.0),
@@ -680,6 +761,7 @@ private:
       crtDoubleValue(crtRgbCellsFadePerZoom(), 10.0),
       crtDoubleValue(crtRgbCellsMinStrength(), 100.0),
       crtDoubleValue(crtRgbCellsBrightnessCompensation(), 100.0),
+      crtDoubleValue(crtRgbCellsDotSize(), 100.0),
       joinCrtLayerOrder(),
       crtRedrawPadding()->getValue()
     };
@@ -703,12 +785,16 @@ private:
     set_config_double(kCrtDefaultsSection, "RgbCellsFadePerZoom", values.rgbCellsFadePerZoom);
     set_config_double(kCrtDefaultsSection, "RgbCellsMinStrength", values.rgbCellsMinStrength);
     set_config_double(kCrtDefaultsSection, "RgbCellsBrightnessCompensation", values.rgbCellsBrightnessCompensation);
+    set_config_double(kCrtDefaultsSection, "RgbCellsDotSize", values.rgbCellsDotSize);
     set_config_string(kCrtDefaultsSection, "LayerOrder", values.layerOrder.c_str());
     set_config_int(kCrtDefaultsSection, "RedrawPadding", values.redrawPadding);
   }
 
   void onCrtResetDefaults() {
+    m_liveUpdating = true;
     setCrtControls(savedCrtDefaults());
+    m_liveUpdating = false;
+    onLiveCrtChange();
   }
 
   void onCrtSaveDefaults() {
@@ -889,6 +975,8 @@ private:
   ColorButton* m_gridColor;
   ColorButton* m_cursorColor;
   std::vector<std::string> m_crtLayerOrder;
+  CrtDefaults m_appliedCrtDefaults;
+  bool m_liveUpdating = false;
   int& m_curSection;
 };
 
@@ -920,6 +1008,8 @@ void OptionsCommand::onExecute(Context* context)
   window.openWindowInForeground();
   if (window.ok())
     window.saveConfig();
+  else
+    window.revertConfig();
 }
 
 Command* CommandFactory::createOptionsCommand()

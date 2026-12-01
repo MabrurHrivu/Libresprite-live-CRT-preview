@@ -18,6 +18,7 @@
         </listbox>
       </view>
 
+      <view id="panel_view" expansive="true">
       <panel id="panel" expansive="true">
         <vbox id="section_general">
           <separator text="General" horizontal="true" />
@@ -251,6 +252,9 @@
                   <label text="Brightness Compensation:" />
                   <slider id="crt_rgb_cells_brightness_compensation" min="0" max="100" width="128" />
                   <entry id="crt_rgb_cells_brightness_compensation_entry" maxsize="6" />
+                  <label text="Dot Size (Source Pixels):" />
+                  <slider id="crt_rgb_cells_dot_size" min="25" max="800" width="128" />
+                  <entry id="crt_rgb_cells_dot_size_entry" maxsize="6" />
                 </grid>
               </vbox>
             </vbox>
@@ -310,6 +314,7 @@
         </vbox>
 
       </panel>
+      </view>
     </hbox>
     <separator horizontal="true" />
     <hbox>
